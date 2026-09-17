@@ -234,7 +234,9 @@ button { font-family: var(--font-body); cursor: pointer; }
 }
 .results-head h2 { font-size: 1.6rem; font-weight: 600; margin-bottom: 6px; }
 .filter-bar { display: flex; gap: 10px; }
-#sortSelect {
+#sortSelect, .filter-select {
+  cursor: pointer;
+  outline: none;
   border: 1.5px solid var(--line); border-radius: 99px; padding: 9px 14px;
   font-size: 0.85rem; color: var(--ink-deep); background: var(--paper); font-family: var(--font-body);
 }

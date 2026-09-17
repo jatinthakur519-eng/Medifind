@@ -43,7 +43,7 @@ const fetchMedicines = async (query) => {
       },
     },
     orderBy: [{ brandName: "asc" }, { genericName: "asc" }],
-    take: 50,
+    take: 100,
   });
 };
 
@@ -138,9 +138,7 @@ router.get(
     serialized.forEach(m => {
        if (m.pharmacies) {
          // If location is provided, strictly filter to 10km radius
-         if (lat != null && lng != null) {
-           m.pharmacies = m.pharmacies.filter(p => p.distance != null && p.distance <= 10);
-         }
+         // Radius filtering moved to client side so all matching options are available for patient filters
          
          m.pharmacies.sort((a, b) => {
            if (a.distance == null) return 1;

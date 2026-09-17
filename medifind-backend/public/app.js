@@ -10,6 +10,8 @@ const dom = {
   resultsGrid: document.getElementById('resultsGrid'),
   resultsSection: document.getElementById('resultsSection'),
   sortSelect: document.getElementById('sortSelect'),
+  distanceFilter: document.getElementById('distanceFilter'),
+  brandFilter: document.getElementById('brandFilter'),
   filterInStock: document.getElementById('filterInStock'),
   altSuggestion: document.getElementById('altSuggestion'),
   altChips: document.getElementById('altChips'),
@@ -87,6 +89,7 @@ const state = {
   currentPrescriptionId: null,
   cart: [],
   currentComparisonRows: [],
+  currentUnfilteredRows: [],
   currentDraftReservation: null,
 };
 
@@ -1075,16 +1078,21 @@ const normalizeSalt = (value) => String(value || '').trim().toLowerCase();
 // Build one flat, comparable list of pharmacy listings across every brand
 // that shares the same salt composition as the primary match, so price
 // sort can genuinely compare "same medicine, different brand" side by side.
-const buildComparisonRows = (medicines, saltComposition) => {
-  const targetSalt = normalizeSalt(saltComposition);
-  const matchingMedicines = targetSalt
-    ? medicines.filter((med) => normalizeSalt(med.saltComposition) === targetSalt)
-    : medicines;
-
+const buildComparisonRows = (medicines) => {
   const rows = [];
-  matchingMedicines.forEach((med) => {
-    med.results.forEach((result) => {
-      rows.push({ ...result, rowId: `${med.id}-${result.pharmacyId}-${result.batchId}` });
+  (medicines || []).forEach((med) => {
+    (med.results || []).forEach((result) => {
+      rows.push({
+        ...result,
+        medicineId: med.id,
+        medicineName: med.name || result.medicineName,
+        genericName: med.generic || result.genericName,
+        saltComposition: med.saltComposition || result.saltComposition,
+        dosage: med.dosage,
+        requiresRx: med.requiresRx,
+        isRestricted: med.isRestricted,
+        rowId: `${med.id}-${result.pharmacyId}-${result.batchId}`
+      });
     });
   });
   return rows;
@@ -1125,124 +1133,216 @@ const closeReserveModal = () => {
   dom.reserveModal.classList.remove('active');
 };
 
+const applyFiltersAndRender = () => {
+  if (!dom.resultsGrid) return;
+  const query = state.currentSearchKey.trim();
+  if (!query || !state.currentUnfilteredRows || !state.currentUnfilteredRows.length) {
+    return;
+  }
+
+  let results = state.currentUnfilteredRows.slice();
+
+  // 1. Filter: In Stock Only
+  if (state.showInStockOnly) {
+    results = results.filter((item) => (Number(item.qty) || 0) > 0);
+  }
+
+  // 2. Filter: Distance
+  const distVal = dom.distanceFilter ? dom.distanceFilter.value : 'all';
+  if (distVal !== 'all') {
+    const maxKm = parseFloat(distVal);
+    if (!isNaN(maxKm)) {
+      results = results.filter((item) => {
+        if (item.distance === null || item.distance === undefined || item.distance === 'N/A') return false;
+        const d = Number(item.distance);
+        return !isNaN(d) && d <= maxKm;
+      });
+    }
+  }
+
+  // 3. Filter: Brand
+  const brandVal = dom.brandFilter ? dom.brandFilter.value : 'all';
+  if (brandVal !== 'all') {
+    results = results.filter((item) => item.medicineName === brandVal);
+  }
+
+  // 4. Sort: Distance, Price / Money, Stock
+  const sortValue = dom.sortSelect?.value || 'distance';
+  if (sortValue === 'distance') {
+    results.sort((a, b) => {
+      const dA = (a.distance == null || a.distance === 'N/A' || isNaN(Number(a.distance))) ? 999999 : Number(a.distance);
+      const dB = (b.distance == null || b.distance === 'N/A' || isNaN(Number(b.distance))) ? 999999 : Number(b.distance);
+      return dA - dB;
+    });
+  } else if (sortValue === 'price') {
+    // Lowest price first (Money)
+    results.sort((a, b) => (Number(a.price) || 0) - (Number(b.price) || 0));
+  } else if (sortValue === 'price_desc') {
+    // Highest price first
+    results.sort((a, b) => (Number(b.price) || 0) - (Number(a.price) || 0));
+  } else if (sortValue === 'stock') {
+    // Most in stock
+    results.sort((a, b) => (Number(b.qty) || 0) - (Number(a.qty) || 0));
+  }
+
+  state.currentComparisonRows = results;
+
+  const uniqueBrands = new Set(results.map((r) => r.medicineName)).size;
+  if (results.length > 0) {
+    dom.resultsTitle.textContent = `${results.length} option${results.length === 1 ? '' : 's'} across ${uniqueBrands} brand${uniqueBrands === 1 ? '' : 's'} for “${query}”`;
+    dom.resultsSub.textContent = 'Showing all medicines matching this formula. Sort by distance or money, or filter by radius below.';
+  } else {
+    dom.resultsTitle.textContent = `No options match your filters for “${query}”`;
+    dom.resultsSub.textContent = 'Try setting distance to "Any distance" or turning off the in-stock filter.';
+  }
+
+  dom.resultsGrid.innerHTML = results.length ? results.map((item) => {
+    const currentQty = Number(item.qty) || 0;
+    const outOfStock = currentQty === 0;
+    const stockClass = outOfStock ? 'out-stock' : currentQty <= 10 ? 'low-stock' : 'in-stock';
+    const stockLabel = outOfStock ? 'Out of stock' : `${currentQty} units`;
+    const formulaText = item.saltComposition || (item.genericName && item.genericName !== 'Pending Update' ? item.genericName : '');
+
+    return `
+      <article class="result-card" data-pharmacy="${escapeHtml(item.pharmacy)}">
+        <div class="result-pharmacy">
+          <div class="result-pharmacy-name">
+            ${escapeHtml(item.medicineName)}
+            ${item.requiresRx ? ' <span class="muted" style="font-size:0.7rem; font-weight:500;">(Rx)</span>' : ''}
+            ${item.isRestricted ? ' <span style="font-size:0.7rem; font-weight:700; color:#b45309; background:#fef3c7; padding:2px 6px; border-radius:4px; margin-left:4px;">⚠️ Restricted</span>' : ''}
+          </div>
+          ${formulaText ? `<div style="font-size:0.8rem; color:var(--teal, #0d9488); font-weight:600; margin-top:3px;">🧪 Formula: ${escapeHtml(formulaText)}</div>` : ''}
+          <div class="result-meta" style="font-weight:500; margin-top:4px;">
+            🏥 ${escapeHtml(item.pharmacy)}
+          </div>
+          <div class="result-meta">
+            <span>📍 ${formatDistance(item.distance)}</span>
+            <span>•</span>
+            <span>Updated ${escapeHtml(item.updated || 'just now')}</span>
+          </div>
+        </div>
+        <div class="result-col">
+          <span class="result-col-label">Price</span>
+          <span class="result-col-value price">${formatCurrency(item.price)}</span>
+        </div>
+        <div class="result-col">
+          <span class="result-col-label">Quantity</span>
+          <span class="result-col-value">${stockLabel}</span>
+        </div>
+        <div class="stock-status ${stockClass}">
+          <span class="pulse-dot pulse-dot--sm ${outOfStock ? 'out' : currentQty <= 10 ? 'low' : 'live'}"></span>
+          ${outOfStock ? 'Unavailable' : currentQty <= 10 ? 'Low stock' : 'In stock'}
+        </div>
+        <button class="btn-reserve result-reserve" data-row-id="${item.rowId}" ${outOfStock ? 'disabled' : ''}>Add to Cart</button>
+      </article>
+    `;
+  }).join('') : '<div class="empty-state"><p>No pharmacies match your filters. Try setting distance to "Any distance" or clearing the in-stock filter.</p></div>';
+
+  bindReserveButtons();
+};
+
 const renderSearchResults = async () => {
   if (!dom.resultsGrid) return;
 
   const query = state.currentSearchKey.trim();
   if (!query) {
     dom.resultsTitle.textContent = 'Search a medicine to see live pharmacy stock';
-    dom.resultsSub.textContent = 'Results show distance, price, and exact quantity on shelf - updated within minutes.';
+    dom.resultsSub.textContent = 'Results show distance, price, and exact quantity on shelf — updated within minutes.';
     dom.resultsGrid.innerHTML = '';
     if (dom.altSuggestion) dom.altSuggestion.hidden = true;
+    if (dom.brandFilter) dom.brandFilter.style.display = 'none';
     state.currentMedicine = null;
     state.currentComparisonRows = [];
+    state.currentUnfilteredRows = [];
     return;
   }
 
-  dom.resultsTitle.textContent = `Searching \u201c${query}\u201d...`;
-  dom.resultsSub.textContent = 'Fetching live stock from the backend.';
-  dom.resultsGrid.innerHTML = '<div class="empty-state"><p>Searching live inventory\u2026</p></div>';
+  dom.resultsTitle.textContent = `Searching “${query}”...`;
+  dom.resultsSub.textContent = 'Fetching live stock across registered pharmacies...';
+  dom.resultsGrid.innerHTML = '<div class="empty-state"><p>Searching live inventory across pharmacies…</p></div>';
 
   try {
     let medicines = await searchMedicinesFromApi(query);
-    const primaryMedicine = medicines.find((item) => {
-      const haystack = `${item.name} ${item.generic} ${item.saltComposition || ''}`.toLowerCase();
-      return haystack.includes(query.toLowerCase());
-    }) || medicines[0] || null;
 
-    state.currentMedicine = primaryMedicine;
+    // If matches were found, find if any has an active salt formula (e.g. Paracetamol)
+    // and also fetch other brands sharing that active ingredient so patient sees all options!
+    if (medicines.length > 0) {
+      const knownIds = new Set(medicines.map((m) => m.id));
+      const firstWithFormula = medicines.find(m => m.saltComposition || (m.generic && m.generic !== 'Pending Update'));
+      
+      if (firstWithFormula) {
+        // Extract the main active substance name (e.g. from "Paracetamol 650 mg" -> "Paracetamol")
+        let formulaName = '';
+        if (firstWithFormula.generic && firstWithFormula.generic !== 'Pending Update') {
+          formulaName = firstWithFormula.generic;
+        } else if (firstWithFormula.saltComposition) {
+          formulaName = firstWithFormula.saltComposition.replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|ml|iu|%)\b/gi, '').trim();
+        }
 
-    if (!primaryMedicine || !primaryMedicine.results.length) {
-      dom.resultsTitle.textContent = `No live results for \u201c${query}\u201d`;
-      dom.resultsSub.textContent = 'Try a generic name or another common brand.';
-      dom.resultsGrid.innerHTML = '<div class="empty-state"><p>No pharmacies currently list that medicine.</p></div>';
-      if (dom.altSuggestion) dom.altSuggestion.hidden = true;
-      state.currentComparisonRows = [];
-      return;
-    }
-
-    // Fetch sibling brands sharing the same salt \u2014 a brand-name search
-    // (e.g. "Calpol") won't surface other brands on its own, since their
-    // salt text doesn't contain the word "Calpol". Searching directly by
-    // the salt composition does.
-    if (primaryMedicine.saltComposition) {
-      try {
-        const siblingMedicines = await searchMedicinesFromApi(primaryMedicine.saltComposition);
-        const knownIds = new Set(medicines.map((med) => med.id));
-        siblingMedicines.forEach((med) => {
-          if (!knownIds.has(med.id)) {
-            medicines.push(med);
-            knownIds.add(med.id);
+        // If the formula term is meaningful and not already identical to the search query, fetch sibling brands
+        if (formulaName && formulaName.length >= 3 && formulaName.toLowerCase() !== query.toLowerCase()) {
+          try {
+            const siblingMeds = await searchMedicinesFromApi(formulaName);
+            siblingMeds.forEach((sMed) => {
+              if (!knownIds.has(sMed.id)) {
+                medicines.push(sMed);
+                knownIds.add(sMed.id);
+              }
+            });
+          } catch (e) {
+            // Non-fatal
           }
-        });
-      } catch {
-        // Non-fatal \u2014 worst case, comparison is limited to the primary brand only
+        }
       }
     }
 
-    const comparisonRows = buildComparisonRows(medicines, primaryMedicine.saltComposition);
-    const brandCount = new Set(comparisonRows.map((row) => row.medicineId)).size;
+    // Build comparison rows across ALL matching medicines and brands
+    const comparisonRows = buildComparisonRows(medicines);
 
-    dom.resultsTitle.textContent = brandCount > 1
-      ? `${brandCount} brands available for ${primaryMedicine.generic || primaryMedicine.name}`
-      : `${primaryMedicine.name} available nearby`;
-    dom.resultsSub.textContent = brandCount > 1
-      ? 'Comparing every brand with the same salt composition \u2014 sort by price to find the cheapest.'
-      : 'Live stock and pricing across nearby pharmacies.';
+    if (!comparisonRows.length) {
+      dom.resultsTitle.textContent = `No live stock for “${query}”`;
+      dom.resultsSub.textContent = 'No approved pharmacies currently have this in stock. Try a generic name or nearby pharmacy.';
+      dom.resultsGrid.innerHTML = '<div class="empty-state"><p>No pharmacies currently list that medicine in stock.</p></div>';
+      if (dom.altSuggestion) dom.altSuggestion.hidden = true;
+      if (dom.brandFilter) dom.brandFilter.style.display = 'none';
+      state.currentMedicine = null;
+      state.currentComparisonRows = [];
+      state.currentUnfilteredRows = [];
+      return;
+    }
 
-    const results = comparisonRows.slice();
-    const sortValue = dom.sortSelect?.value || 'distance';
-    if (sortValue === 'distance') results.sort((a, b) => a.distance - b.distance);
-    if (sortValue === 'price') results.sort((a, b) => a.price - b.price);
-    if (sortValue === 'stock') results.sort((a, b) => b.qty - a.qty);
+    state.currentMedicine = medicines[0] || null;
+    state.currentUnfilteredRows = comparisonRows;
 
-    state.currentComparisonRows = results;
+    // Populate Brand Filter dynamically if multiple brands share this formula
+    const uniqueBrands = Array.from(new Set(comparisonRows.map((r) => r.medicineName).filter(Boolean)));
+    if (dom.brandFilter) {
+      if (uniqueBrands.length > 1) {
+        dom.brandFilter.style.display = 'inline-block';
+        const currentBrandVal = dom.brandFilter.value;
+        dom.brandFilter.innerHTML = `<option value="all">🏷️ All Brands (${uniqueBrands.length})</option>` +
+          uniqueBrands.map((b) => `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`).join('');
+        if (uniqueBrands.includes(currentBrandVal)) {
+          dom.brandFilter.value = currentBrandVal;
+        } else {
+          dom.brandFilter.value = 'all';
+        }
+      } else {
+        dom.brandFilter.style.display = 'none';
+        dom.brandFilter.value = 'all';
+      }
+    }
 
-    const filtered = results.filter((item) => (state.showInStockOnly ? item.qty > 0 : true));
-    dom.resultsGrid.innerHTML = filtered.length ? filtered.map((item) => {
-     const currentQty = item.qty || 0;
-      const outOfStock = currentQty === 0;
-
-      const stockClass = outOfStock ? 'out-stock' : currentQty <= 10 ? 'low-stock' : 'in-stock';
-      const stockLabel = outOfStock ? 'Out of stock' : `${currentQty} units`;
-
-      return `
-        <article class="result-card" data-pharmacy="${escapeHtml(item.pharmacy)}">
-          <div class="result-pharmacy">
-            <div class="result-pharmacy-name">${escapeHtml(item.medicineName)}${item.requiresRx ? ' <span class="muted" style="font-size:0.7rem; font-weight:500;">(Rx)</span>' : ''}${item.isRestricted ? ' <span style="font-size:0.7rem; font-weight:700; color:#b45309; background:#fef3c7; padding:2px 6px; border-radius:4px; margin-left:4px;">\u26a0 Restricted</span>' : ''}</div>
-            <div class="result-meta" style="font-weight:500;">
-              ${escapeHtml(item.pharmacy)}
-            </div>
-            <div class="result-meta">
-              <span>${formatDistance(item.distance)}</span>
-              <span>\u2022</span>
-              <span>Updated ${escapeHtml(item.updated)}</span>
-            </div>
-          </div>
-          <div class="result-col">
-            <span class="result-col-label">Price</span>
-            <span class="result-col-value price">${formatCurrency(item.price)}</span>
-          </div>
-          <div class="result-col">
-            <span class="result-col-label">Quantity</span>
-            <span class="result-col-value">${stockLabel}</span>
-          </div>
-          <div class="stock-status ${stockClass}">
-            <span class="pulse-dot pulse-dot--sm ${outOfStock ? 'out' : item.qty <= 10 ? 'low' : 'live'}"></span>
-            ${outOfStock ? 'Unavailable' : currentQty <= 10 ? 'Low stock' : 'In stock'}
-          </div>
-<button class="btn-reserve result-reserve" data-row-id="${item.rowId}" ${outOfStock ? 'disabled' : ''}>Add to Cart</button>        </article>
-      `;
-    }).join('') : '<div class="empty-state"><p>No pharmacies match your filters. Try removing the in-stock filter or searching a nearby alternative.</p></div>';
-
+    // Apply active filters and sort
+    applyFiltersAndRender();
     renderAltSuggestions(query);
-    bindReserveButtons();
   } catch (error) {
     state.currentMedicine = null;
     state.currentComparisonRows = [];
+    state.currentUnfilteredRows = [];
     dom.resultsTitle.textContent = 'Unable to load live inventory';
     dom.resultsSub.textContent = 'The backend search is temporarily unavailable.';
-    dom.resultsGrid.innerHTML = '<div class="empty-state"><p>Unable to load live inventory right now.</p></div>';
+    dom.resultsGrid.innerHTML = '<div class="empty-state"><p>Unable to load live inventory right now. Please try again in a moment.</p></div>';
     if (dom.altSuggestion) dom.altSuggestion.hidden = true;
   }
 };
@@ -1863,8 +1963,21 @@ if (nearbyPharmaciesBtn) {
 
   if (dom.sortSelect) {
     dom.sortSelect.addEventListener('change', () => {
-      void renderSearchResults();
+      applyFiltersAndRender();
       persistPreferences();
+    });
+  }
+
+  if (dom.distanceFilter) {
+    dom.distanceFilter.addEventListener('change', () => {
+      applyFiltersAndRender();
+      persistPreferences();
+    });
+  }
+
+  if (dom.brandFilter) {
+    dom.brandFilter.addEventListener('change', () => {
+      applyFiltersAndRender();
     });
   }
 
@@ -1872,7 +1985,7 @@ if (nearbyPharmaciesBtn) {
     dom.filterInStock.addEventListener('click', () => {
       state.showInStockOnly = !state.showInStockOnly;
       dom.filterInStock.classList.toggle('active', state.showInStockOnly);
-      void renderSearchResults();
+      applyFiltersAndRender();
       persistPreferences();
     });
   }

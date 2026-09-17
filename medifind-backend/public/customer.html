@@ -100,12 +100,31 @@
         <h2 id="resultsTitle">Search a medicine to see live pharmacy stock</h2>
         <p class="muted" id="resultsSub">Results show distance, price, and exact quantity on shelf — updated within minutes.</p>
       </div>
-      <div class="filter-bar" id="filterBar">
-        <select id="sortSelect">
-          <option value="distance">Sort: Nearest first</option>
-          <option value="price">Sort: Lowest price</option>
-          <option value="stock">Sort: Most in stock</option>
+      <div class="filter-bar" id="filterBar" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+        <!-- Sort: Distance, Price / Money, Stock -->
+        <select id="sortSelect" class="filter-select" title="Sort search results">
+          <option value="distance">📍 Sort: Nearest first (Distance)</option>
+          <option value="price">💰 Sort: Lowest price (Money)</option>
+          <option value="price_desc">💵 Sort: Highest price</option>
+          <option value="stock">📦 Sort: Most in stock</option>
         </select>
+
+        <!-- Filter: Distance -->
+        <select id="distanceFilter" class="filter-select" title="Filter by distance">
+          <option value="all">🗺️ Distance: Any distance</option>
+          <option value="5">Within 5 km</option>
+          <option value="10">Within 10 km</option>
+          <option value="25">Within 25 km</option>
+          <option value="50">Within 50 km</option>
+          <option value="100">Within 100 km</option>
+        </select>
+
+        <!-- Filter: Specific Brand if multiple brands match formula -->
+        <select id="brandFilter" class="filter-select" style="display: none;" title="Filter by brand">
+          <option value="all">🏷️ All Brands</option>
+        </select>
+
+        <!-- Filter: In Stock Only -->
         <button class="chip-filter" id="filterInStock">In stock only</button>
       </div>
     </div>
